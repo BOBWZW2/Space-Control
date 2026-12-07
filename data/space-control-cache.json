@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-10-29T02:41:15.567Z",
+  "updatedAt": "2026-12-07T06:29:57.874Z",
   "records": {
     "XPBL2625WE": {
       "vvd": "XPBL2625WE",
@@ -2125,6 +2125,59 @@
         "CNNGB",
         "CNSHK",
         "CNNAS",
+        "MYPKG"
+      ]
+    },
+    "H7082647WE": {
+      "vvd": "H7082647WE",
+      "lane": "CGX",
+      "vesselName": "H",
+      "updatedAt": "2026-12-07T06:29:43.497Z",
+      "carriers": [
+        {
+          "code": "CUL",
+          "tonPerTeu": 14.1176,
+          "wbTeus": 1700,
+          "wbMt": 24000,
+          "wbRf": null,
+          "ebTeus": 1700,
+          "ebMt": 24000,
+          "ebRf": null
+        }
+      ],
+      "allocation": {
+        "wbTeus": 1700,
+        "ebTeus": 1700,
+        "tonPerTeu": 14.1176,
+        "wbMt": 24000,
+        "ebMt": 24000,
+        "wbRf": null,
+        "ebRf": null
+      },
+      "entries": {
+        "WB": {},
+        "EB": {}
+      },
+      "tdrAudit": {},
+      "tdrImports": {},
+      "draft": {
+        "enabled": false,
+        "ports": {},
+        "partnerOverrideEnabled": false,
+        "partnerOverrides": {}
+      },
+      "moveCount": {
+        "enabled": false,
+        "limits": {},
+        "partnerOverrideEnabled": false,
+        "partnerOverrides": {}
+      },
+      "selectedWbPodKeys": [
+        "THLCH::2026-12-04 02:59:00",
+        "MYPKG::2026-12-09 03:00:00"
+      ],
+      "selectedWbPodPorts": [
+        "THLCH",
         "MYPKG"
       ]
     }
