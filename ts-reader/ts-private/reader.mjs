@@ -1,5 +1,5 @@
 import https from 'node:https';
-import {workbookFromVisibleGrid} from './grid-report.mjs';
+import {mergeViewport,readViewport,workbookFromVisibleGrid} from './grid-report.mjs';
 import tls from 'node:tls';
 import { createHash, X509Certificate } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -42,6 +42,9 @@ aGeboE3d1KAN4Gt+eioRvgNdmDKbVFCYY0C6ErIXIvSGXafsprU2dclka/kmH+9U
 /lqMA/J/nTxc718THdxpszFllAET1/lFEolnqihpUFPaPjRwU7yZIseS
 -----END CERTIFICATE-----`;
 const maximumFile = 28 * 1024 * 1024;
+// Only the active report's same-origin XHR/fetch may return an expanded
+// grid larger than the XLSX cap. No change to login, upload or file limits.
+const maximumGrid = 64 * 1024 * 1024;
 const zipMagic = Buffer.from([0x50, 0x4b, 3, 4]);
 const numberText = '(\\d[\\d,]*)';
 const messageNoData = /^(?:no (?:data|records|results)(?:\s+(?:found|available|to (?:display|retrieve)))?|there (?:is|are) no (?:data|records|results)(?: to (?:display|retrieve))?)[.!\s]*$/i;
@@ -89,7 +92,9 @@ function isPermittedUrl(value, origin) {
   } catch { return false; }
 }
 
-async function requestPage(agent, request, origin, requestLimit=256*1024) {
+async function requestPage(agent, request, origin, requestLimit=256*1024, report=false) {
+  const limit=report ? maximumGrid : maximumFile;
+  const timeout=AbortSignal.timeout(report ? 112000 : 75000);
   const rawURL = request.url();
   if (!isPermittedUrl(rawURL,origin) || !['GET','POST','HEAD'].includes(request.method())) throw new Error('invalid target');
   const url = new URL(rawURL);
@@ -101,13 +106,13 @@ async function requestPage(agent, request, origin, requestLimit=256*1024) {
   if (request.method()==='POST' && data!=null) headers['content-length']=String(data.length);
   if (data?.length > requestLimit) throw new Error('request size');
   const response = await new Promise((resolve,reject) => {
-    const req = https.request(url,{method:request.method(),agent,headers,signal:AbortSignal.timeout(75000)}, resolve);
+    const req = https.request(url,{method:request.method(),agent,headers,signal:timeout}, resolve);
     req.once('error',reject); req.end(data);
   });
   const chunks = []; let total = 0;
   for await (const chunk of response) {
     total+=chunk.length;
-    if (total>maximumFile) { response.destroy(); throw new Error('response size'); }
+    if (total>limit) { response.destroy(); throw fault(413,'report_size','原页返回的数据过大。'); }
     chunks.push(chunk);
   }
   const out = {...response.headers};
@@ -116,7 +121,13 @@ async function requestPage(agent, request, origin, requestLimit=256*1024) {
   if (body.length) {
     const encoding=String(out['content-encoding'] || 'identity').trim().toLowerCase();
     const decompress={gzip:gunzip,br:brotliDecompress,deflate:inflate}[encoding];
-    if (decompress) body=await promisify(decompress)(body,{maxOutputLength:maximumFile});
+    if (decompress) {
+      try {body=await promisify(decompress)(body,{maxOutputLength:limit});}
+      catch (err) {
+        if (err?.code==='ERR_BUFFER_TOO_LARGE') throw fault(413,'report_size','原页解压后的数据过大。');
+        throw err;
+      }
+    }
     else if (encoding!=='identity') throw new Error('unsupported encoding');
   }
   const cookies = out['set-cookie'] || [];
@@ -415,6 +426,27 @@ async function summaryRow(frame,label,kind) {
   const declared=candidates.filter(text=>kind==='ts' ? /\bLocal\s*:/i.test(text) && /\bT\s*\/\s*S\s*:/i.test(text) : /\b\d{2}\s*['′’]\s*:/.test(text));
   return declared.length===1 ? declared[0] : '';
 }
+// Allegro can split a row across two panes. If the accessible row name
+// does not contain both fields, read the rendered, column-mapped cells.
+// The signed-in form, native totals and downloaded workbook are still checked.
+async function matchesGrid(frame,vvd,port) {
+  try {
+    const view=await frame.evaluate(readViewport,{});
+    if (view.problem) return false;
+    const rows=new Map();
+    mergeViewport(rows,view);
+    return rows.size>0 && [...rows.values()].every(row=>row[1]===vvd && row[2] && row[6]===port);
+  } catch {return false;}
+}
+
+function reportError({issue,pending,sourceFailed,hadTotals}) {
+  if (issue==='report_size') return fault(413,'report_size','原页返回的数据过大。');
+  if (issue==='upstream_timeout' || pending) return fault(504,'upstream_timeout','等待原页返回清单超时。');
+  if (sourceFailed || issue) return fault(502,'report_request_failed','原页请求未完成。');
+  if (hadTotals) return fault(422,'report_rows_missing','原页已有合计，未能核对所选航次的明细。');
+  return fault(504,'totals_unconfirmed','未能核对原系统查询后的箱量。');
+}
+
 async function exportCall(page,cfg,input,downloadTap,stage=()=>{}) {
   const opened=await openReport(page,cfg,stage);
   const C=cfg.controls, {vvd,port}=input;
@@ -469,28 +501,36 @@ async function exportCall(page,cfg,input,downloadTap,stage=()=>{}) {
   const initialEmpty=await visibleEmpty();
   page.on('request',onStart);page.on('requestfinished',onFinish);page.on('requestfailed',onFailure);page.context().on('dialog',onDialog);
   try {
+    const report=downloadTap.report={frame,issue:null,large:false,slow:false};
     stage('search');
     await frame.locator(C.search).click();
     stage('totals');
-    const end=Date.now()+90000;let sums, zeroSince=0;
+    const end=Date.now()+125000;let sums, zeroSince=0, hadTotals=false;
     const cargoRows=frame.getByRole('row',{name:new RegExp('^\\s*\\d+\\s+.*\\b'+vvd+'\\b','i')});
     while (Date.now()<end) {
+      if (report.issue==='report_size' || report.issue==='upstream_timeout') break;
       const texts=await readText();
       const changed=JSON.stringify(texts)!==prior;
       if (changed || settled || emptyAlert) {
         const counts=readCounts(...texts);
-        if (counts?.boxes>0 && await cargoRows.count()) {sums=counts;break;}
+        if (counts?.boxes>0 && !pending.size && !sourceFailed && !report.issue) {
+          hadTotals=true;
+          if (await cargoRows.count()) {sums=counts;break;}
+          if (await matchesGrid(frame,vvd,port)) {stage('report_split_grid');sums=counts;break;}
+        }
         const freshZero=changed && !startedAtZero && settled && !sourceFailed && !pending.size && explicitZeroTotals(...texts);
         if (freshZero && !await hasContainerRows(frame,cargoRows)) {
           if (zeroSince && Date.now()-zeroSince>=350) {sums={boxes:0,teu:0};break;}
           zeroSince ||= Date.now();
         } else zeroSince=0;
-        if ((!counts || counts.boxes===0) && (emptyAlert || await visibleEmpty() && (!initialEmpty || settled)) &&
+        if (!sourceFailed && !pending.size && !report.issue && (!counts || counts.boxes===0) && (emptyAlert || await visibleEmpty() && (!initialEmpty || settled)) &&
             !await hasContainerRows(frame,cargoRows)) {sums={boxes:0,teu:0};break;}
       }
-      await pause(250);
+      if (sourceFailed && !pending.size) break;
+      await pause(pending.size ? 550 : 250);
     }
-    if (!sums) throw fault(504,'totals_unconfirmed','未能核对原系统查询后的箱量。');
+    downloadTap.report=null;
+    if (!sums || report.issue || sourceFailed) throw reportError({issue:report.issue,pending:pending.size,sourceFailed,hadTotals});
     await verifySelection();
     if (!sums.boxes) return {kind:'empty',...sums,call,...provenance};
     stage('download');
@@ -512,7 +552,7 @@ async function exportCall(page,cfg,input,downloadTap,stage=()=>{}) {
     await verifySelection();
     stage('file');
     return {kind:'file',call,bytes,...sums,...provenance};
-  } finally {page.off('request',onStart);page.off('requestfinished',onFinish);page.off('requestfailed',onFailure);page.context().off('dialog',onDialog);}
+  } finally {downloadTap.report=null;page.off('request',onStart);page.off('requestfinished',onFinish);page.off('requestfailed',onFailure);page.context().off('dialog',onDialog);}
 }
 
 function isExportConfirmation(message) {
@@ -646,6 +686,8 @@ export async function useBrowser(cfg,jar,execute,loginOnly=null) {
         }
         submitted=true;
       }
+      const report=downloadTap.report && ['xhr','fetch'].includes(req.resourceType()) &&
+        req.frame()===downloadTap.report.frame ? downloadTap.report : null;
       try {
         // Native report generators can POST the complete selected grid, including
         // thousands of cells, to create a file. Keep the normal limit for all other operations.
@@ -657,7 +699,16 @@ export async function useBrowser(cfg,jar,execute,loginOnly=null) {
         } else if(exportActive && req.method()==='GET' && downloadTap.getUrls.size<128) {
           downloadTap.getUrls.add(req.url());
         }
-        const res=await requestPage(agent,req,cfg.origin,exportActive && req.method()==='POST' ? maximumFile : undefined);
+        const requestAt=Date.now();
+        const res=await requestPage(agent,req,cfg.origin,exportActive && req.method()==='POST' ? maximumFile : undefined,!!report);
+        if (report && !report.slow && Date.now()-requestAt>75000) {
+          report.slow=true;
+          console.info('ts-query stage report_above_previous_timeout');
+        }
+        if (report && res.body.length>maximumFile && !report.large) {
+          report.large=true;
+          console.info('ts-query stage report_above_file_limit');
+        }
         if(loginOnly && req.method()==='POST' && [307,308].includes(res.status)) return route.abort().catch(()=>{});
         if (res.cookies.length) await applySourceCookies(ctx,res.cookies,req.url());
         if (exportActive && downloadTap.receive && res.status>=200 && res.status<300 && isXlsx(res.body)) {
@@ -665,7 +716,13 @@ export async function useBrowser(cfg,jar,execute,loginOnly=null) {
           downloadTap.receive(res.body);
         }
         await route.fulfill({status:res.status,headers:res.headers,body:res.body});
-      } catch {await route.abort().catch(()=>{});}
+      } catch (err) {
+        if (report && !report.issue) {
+          report.issue=err?.code==='report_size' ? 'report_size' :
+            err?.name==='AbortError' || err?.code==='ETIMEDOUT' ? 'upstream_timeout' : 'report_request_failed';
+        }
+        await route.abort().catch(()=>{});
+      }
     });
     await ctx.routeWebSocket(/.*/, ws=>ws.close());
     const page=await ctx.newPage();page.setDefaultTimeout(12000);
