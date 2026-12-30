@@ -2339,6 +2339,7 @@
     const DEFAULT_CARRIER_CODE = "CUL";
     const DEFAULT_TON_PER_TEU = 14;
     const DIRECTION_KEYS = ["WB", "EB"];
+    const TDR_CO_AS_SO = "AS_SO";
     const QUICK_TDR_EXPAND_SO_VALUE = "__quick_expand_so__";
     const ROB_TRANSFER_COPY_LABELS = cargoLabels.filter((label) => label !== "TTL");
     const ROB_TRANSFER_SECTION_STEP = 3 + ROB_TRANSFER_COPY_LABELS.length;
@@ -5520,6 +5521,10 @@
       return matched?.port || issueValue(`pod:${pod}`, preview);
     }
 
+    function tdrCoKey(choice, co) {
+      return `co:${choice.sheetName}:${choice.polIndex}:${co}`;
+    }
+
     function tdrClassification(preview, choice, row) {
       const so = carrierCode(row.so, "");
       const co = carrierCode(row.co, "");
@@ -5527,8 +5532,9 @@
       let carrier = so;
       let category = "LILIAN";
       if (so === DEFAULT_CARRIER_CODE) {
-        carrier = DEFAULT_CARRIER_CODE;
-        category = NORMAL_CUL_CO.has(co) ? "LILIAN" : issueValue(`co:${choice.sheetName}:${choice.polIndex}:${co}`, preview);
+        const decision = issueValue(tdrCoKey(choice, co), preview);
+        if (decision === TDR_CO_AS_SO) carrier = co;
+        else category = decision || (NORMAL_CUL_CO.has(co) ? "LILIAN" : "");
       } else if (!known.has(so)) {
         const decision = issueValue(`so:${so}`, preview);
         if ((preview.mode === "quick" || preview.mode === "quick-bound") && decision === QUICK_TDR_EXPAND_SO_VALUE) {
@@ -5545,11 +5551,6 @@
       const targetPod = matchingTargetPod(preview, row.pod);
       const direct = targetPod === row.pod && preview.pods.some((pod) => pod.port === row.pod && String(pod.eta).toUpperCase() !== "SKIP");
       return { carrier: carrier || DEFAULT_CARRIER_CODE, category: direct ? category : "T/S", targetPod, direct };
-    }
-
-    function tdrSpecialClassification(preview, choice, row) {
-      const so = carrierCode(row.so, DEFAULT_CARRIER_CODE);
-      return tdrClassification(preview, choice, { ...row, so, co: so || DEFAULT_CARRIER_CODE });
     }
 
     function openTdrDialog() {
@@ -5695,12 +5696,13 @@
           issueKeys.add(`so:${so}`);
         }
         const co = carrierCode(row.co, "");
-        const coKey = `co:${result.choice.sheetName}:${result.choice.polIndex}:${co}`;
-        if (!specialOnly && so === DEFAULT_CARRIER_CODE && co && !NORMAL_CUL_CO.has(co) && !issueKeys.has(coKey)) {
+        const coKey = tdrCoKey(result.choice, co);
+        if (!specialOnly && so === DEFAULT_CARRIER_CODE && co && co !== DEFAULT_CARRIER_CODE && !issueKeys.has(coKey)) {
           preview.issues.push(tdrIssue(coKey, "co", `${result.choice.port} · SO CUL / CO ${co}：本航次本港如何认定`, [
             { value: "LILIAN", label: "计入 LILIAN" },
-            { value: "SOC", label: "计入 SOC" }
-          ]));
+            { value: "SOC", label: "计入 SOC" },
+            { value: TDR_CO_AS_SO, label: `将 ${co} 作为独立 SO` }
+          ], NORMAL_CUL_CO.has(co) ? "LILIAN" : ""));
           issueKeys.add(coKey);
         }
       });
@@ -6085,11 +6087,12 @@
       if (carriers.length <= 1) return;
       const culKey = `${direction}_${DEFAULT_CARRIER_CODE}`;
       const legacy = state.entries[direction] || {};
-      if (Object.keys(legacy).length && !Object.keys(state.entries[culKey] || {}).length) {
+      // An existing empty CUL store can mean that all of its cargo was reassigned.
+      if (Object.keys(legacy).length && !state.entries[culKey]) {
         state.entries[culKey] = { ...legacy };
       }
       const legacyAudit = state.tdrAudit[direction] || {};
-      if (Object.keys(legacyAudit).length && !Object.keys(state.tdrAudit[culKey] || {}).length) {
+      if (Object.keys(legacyAudit).length && !state.tdrAudit[culKey]) {
         state.tdrAudit[culKey] = structuredClone(legacyAudit);
       }
     }
@@ -6128,7 +6131,10 @@
     function tdrAuditLine(row, quantity, side, label, classification) {
       if (!quantity) return "";
       const suffix = ["TK", "DG", "RF", "MT"].includes(label) ? label : "";
-      return `${row.so} - ${quantity}x${side}'${suffix} - ${tdrPodDescription(row, classification)}`;
+      const coAsSo = carrierCode(row.so, "") === DEFAULT_CARRIER_CODE && classification.carrier !== DEFAULT_CARRIER_CODE;
+      const so = coAsSo ? classification.carrier : row.so;
+      const source = coAsSo ? ` (SO ${row.so} / CO ${row.co})` : "";
+      return `${so} - ${quantity}x${side}'${suffix} - ${tdrPodDescription(row, classification)}${source}`;
     }
 
     function visibleTdrAuditLines(label, lines) {
@@ -6165,10 +6171,16 @@
       });
     }
 
+    function tdrDecisionCarrierCode(issue) {
+      if (issue.type === "co" && issue.value === TDR_CO_AS_SO) return issue.key.split(":").pop();
+      if (issue.type !== "so" || !issue.value || issue.value === "cul-soc") return "";
+      if (issue.value === "partner" || issue.value === QUICK_TDR_EXPAND_SO_VALUE) return issue.key.slice(3);
+      return issue.value;
+    }
+
     function resolvedTdrCarriers(preview) {
-      let carriers = activeCarriers(readCarrierRows());
-      preview.issues.filter((issue) => issue.type === "so" && issue.value === "partner").forEach((issue) => {
-        const code = issue.key.split(":")[1];
+      const carriers = activeCarriers(readCarrierRows());
+      preview.issues.map(tdrDecisionCarrierCode).filter(Boolean).forEach((code) => {
         if (!carriers.some((carrier) => carrier.code === code)) carriers.push(defaultCarrier(code));
       });
       return activeCarriers(carriers);
@@ -6222,7 +6234,8 @@
       });
 
       result.specialByKey.forEach((row) => {
-        const classification = tdrSpecialClassification(preview, result.choice, row);
+        // Use the CO of the base row from which this special cargo was deducted.
+        const classification = tdrClassification(preview, result.choice, row);
         const podIndex = pods.findIndex((pod) => pod.port === classification.targetPod);
         if (podIndex < 0) return;
         const storeKey = tdrEntryStore(direction, classification.carrier, multiCarrier);
@@ -6906,7 +6919,7 @@
       const decisions = loadQuickTdrDecisionStore()[key]?.decisions || {};
       let applied = 0;
       (preview.issues || []).forEach((issue) => {
-        if (issue.value) return;
+        // A saved CO choice takes precedence over the CUS/CUM LILIAN default.
         const decisionKey = quickTdrIssueDecisionKey(preview, issue);
         const savedValue = decisionKey ? decisions[decisionKey] : "";
         if (!validIssueValue(issue, savedValue)) return;
@@ -6974,13 +6987,7 @@
         if (!normalized || carriers.some((carrier) => carrier.code === normalized)) return;
         carriers.push(maintainedByCode.get(normalized) || defaultCarrier(normalized));
       };
-      (preview?.issues || []).filter((issue) => issue.type === "so" && issue.value).forEach((issue) => {
-        if (issue.value === QUICK_TDR_EXPAND_SO_VALUE) {
-          addCarrier(String(issue.key || "").replace(/^so:/, ""));
-        } else {
-          addCarrier(issue.value);
-        }
-      });
+      (preview?.issues || []).map(tdrDecisionCarrierCode).filter(Boolean).forEach(addCarrier);
       if (!carriers.length) addCarrier(DEFAULT_CARRIER_CODE);
       return activeCarriers(carriers).sort((a, b) => {
         if (a.code === DEFAULT_CARRIER_CODE) return -1;
@@ -7070,8 +7077,8 @@
     }
 
     function buildQuickTdrBlocks(preview) {
+      // Keep the original SO list intact when a port decision changes.
       const carriers = quickTdrResolvedCarriers(preview);
-      preview.carriers = carriers;
       const pods = preview.pods;
       const multiCarrier = carriers.length > 1;
       const included = quickTdrIncludedResults(preview);
