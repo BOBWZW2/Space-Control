@@ -537,7 +537,7 @@
 
     .tdr-port-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--tdr-table-width) * .86)), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--tdr-wrap-width)), 1fr));
       gap: 12px;
       justify-items: center;
       align-items: start;
@@ -6388,12 +6388,15 @@
 
     function renderTdrBlueBlocks(wrap, blocks, choice, options = {}) {
       wrap.replaceChildren();
-      // All partner sheets share the same POD columns. Cap each size at 48px.
-      const tableWidth = 290 + 96 * (blocks[0]?.pods.length || 0);
+      // Allow 60px per size while keeping the previous threshold for wrapping POLs.
+      const podCount = blocks[0]?.pods.length || 0;
+      const tableWidth = 290 + 120 * podCount;
+      const wrapWidth = (290 + 96 * podCount) * .86;
+      wrap.style.setProperty("--tdr-wrap-width", `${wrapWidth}px`);
       wrap.style.setProperty("--tdr-table-width", `${tableWidth}px`);
       if (options.sheetTabs) {
         const sections = blocks[0]?.sections?.length || 1;
-        const columns = Math.min(sections, Math.max(1, Math.floor(1360 / (tableWidth * .86 + 12))));
+        const columns = Math.min(sections, Math.max(1, Math.floor(1360 / (wrapWidth + 12))));
         const resultWidth = columns * tableWidth + (columns - 1) * 12 + 80;
         $("quickTdrDialog").style.setProperty("--tdr-result-width", `${resultWidth}px`);
       }
