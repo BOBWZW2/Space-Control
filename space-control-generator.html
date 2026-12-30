@@ -158,25 +158,27 @@
       font-weight: 700;
     }
 
-    dialog.settings-dialog.tdr-dialog {
-      width: min(1240px, calc(100vw - 24px));
-    }
-
+    dialog.settings-dialog.tdr-dialog,
     dialog.settings-dialog.quick-tdr-dialog {
-      width: min(1240px, calc(100vw - 24px));
+      width: min(1440px, calc(100vw - 24px));
     }
 
     .quick-tdr-form {
-      display: grid;
-      grid-template-columns: auto minmax(190px, 1fr) minmax(190px, 1fr) auto;
+      display: flex;
+      flex-wrap: wrap;
       gap: 10px;
       align-items: end;
       margin-bottom: 12px;
     }
 
-    .quick-tdr-form .field {
+    .quick-tdr-form .field:not(.hidden) {
       display: grid;
       gap: 4px;
+      min-width: 0;
+    }
+
+    .quick-tdr-form .field:has(input) {
+      flex: 1 1 150px;
     }
 
     .quick-tdr-form .field label {
@@ -449,8 +451,8 @@
     }
 
     .tdr-manual-wrap {
-      margin-top: 12px;
-      padding: 12px;
+      margin-top: 10px;
+      padding: 6px;
       border: 1px solid #84caff;
       border-radius: 8px;
       background: #f5fbff;
@@ -474,7 +476,8 @@
 
     .tdr-manual-blocks {
       display: grid;
-      gap: 10px;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
     }
 
     .tdr-sheet-tabs {
@@ -504,7 +507,9 @@
     }
 
     .tdr-manual-card {
-      padding: 10px;
+      min-width: 0;
+      padding: 6px;
+      overflow-wrap: anywhere;
       border: 1px solid var(--line);
       border-radius: 7px;
       background: #ffffff;
@@ -524,27 +529,42 @@
     }
 
     .tdr-excel-table-wrap {
-      overflow: auto;
+      container-type: inline-size;
       border: 1px solid #000000;
     }
 
     .tdr-excel-table {
-      width: max-content;
-      min-width: 100%;
+      width: 100%;
+      table-layout: fixed;
       border-collapse: collapse;
       color: #000000;
       font-family: Carlito, Calibri, Arial, sans-serif;
-      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      /* Reserve 24em for the six side columns and 6em per 20'/40' pair. */
+      font-size: min(12px, calc(100cqi / (24 + 6 * var(--pod-count))));
     }
+
+    .tdr-excel-table .date-key-col { width: 2.6em; }
+    .tdr-excel-table .date-value-col { width: 5.6em; }
+    .tdr-excel-table .row-label-col { width: 4.4em; }
+    .tdr-excel-table .summary-col { width: 3.8em; }
 
     .tdr-excel-table th,
     .tdr-excel-table td {
-      min-width: 48px;
-      height: 24px;
-      padding: 3px 6px;
+      height: 1.65em;
+      padding: .12em;
       border: 1px solid #000000;
       text-align: center;
-      white-space: nowrap;
+      line-height: 1.15;
+      white-space: normal;
+    }
+
+    .tdr-excel-table .pod-eta {
+      display: block;
+      font-size: .9em;
+      font-weight: 400;
+      margin-top: 1px;
     }
 
     .tdr-excel-table thead th {
@@ -558,27 +578,13 @@
     }
 
     .tdr-excel-table .row-label {
-      position: sticky;
-      left: 0;
-      z-index: 1;
-      min-width: 66px;
-      background: #ffffff;
       text-align: left;
-      font-weight: 700;
+      padding-left: .28em;
     }
 
-    .tdr-excel-table .pol-cell {
-      min-width: 78px;
-      font-weight: 700;
-    }
-
-    .tdr-excel-table .date-label {
-      font-weight: 400;
-      text-align: left;
-    }
-
+    .tdr-excel-table .date-label,
     .tdr-excel-table .date-value {
-      min-width: 58px;
+      font-size: .9em;
       font-weight: 400;
     }
 
@@ -1906,7 +1912,13 @@
       }
 
       .quick-tdr-form {
-        grid-template-columns: 1fr;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .tdr-issue {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
       }
     }
 
@@ -6340,6 +6352,11 @@
       return { values, ttlValues, rowTotals };
     }
 
+    function appendTdrPreviewTime(parent, tag, value, className) {
+      const cell = appendText(parent, tag, value ? formatTdrScheduleEtd(value) : "", className);
+      if (value) cell.title = String(value);
+    }
+
     function renderTdrBlueBlocks(wrap, blocks, choice, options = {}) {
       wrap.replaceChildren();
       const useSheetTabs = options.sheetTabs && blocks.length > 1;
@@ -6391,11 +6408,25 @@
           const tableWrap = appendText(card, "div", "", "tdr-excel-table-wrap");
           const table = document.createElement("table");
           table.className = "tdr-excel-table";
+          table.style.setProperty("--pod-count", block.pods.length);
+          const cols = table.appendChild(document.createElement("colgroup"));
+          const addColumn = (className, span = 1) => {
+            const col = cols.appendChild(document.createElement("col"));
+            col.className = className;
+            col.span = span;
+          };
+          addColumn("date-key-col");
+          addColumn("date-value-col");
+          addColumn("row-label-col");
+          if (block.pods.length) addColumn("pod-col", block.pods.length * 2);
+          addColumn("summary-col", 3);
+
           const headRow = table.createTHead().insertRow();
-          appendText(headRow, "th", "POD").colSpan = 3;
+          appendText(headRow, "th", "POD / ETA").colSpan = 3;
           block.pods.forEach((pod) => {
-            const th = appendText(headRow, "th", `${pod.port}${pod.eta ? ` · ETA ${pod.eta}` : ""}`);
+            const th = appendText(headRow, "th", pod.port);
             th.colSpan = 2;
+            if (pod.eta) appendTdrPreviewTime(th, "span", pod.eta, "pod-eta");
           });
           appendText(headRow, "th", "TOTAL").colSpan = 2;
           appendText(headRow, "th", "TTL");
@@ -6423,10 +6454,10 @@
               pol.rowSpan = Math.max(1, mtIndex);
             } else if (rowIndex === mtIndex) {
               appendText(row, "th", "ETB", "date-label");
-              appendText(row, "td", sectionChoice.etb || "", "date-value");
+              appendTdrPreviewTime(row, "td", sectionChoice.etb, "date-value");
             } else if (rowIndex === weightIndex) {
               appendText(row, "th", "ETD", "date-label");
-              appendText(row, "td", sectionChoice.etd || "", "date-value");
+              appendTdrPreviewTime(row, "td", sectionChoice.etd, "date-value");
             } else if (rowIndex === ttlIndex) {
               appendText(row, "td", "").colSpan = 2;
             }
