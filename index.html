@@ -158,9 +158,16 @@
       font-weight: 700;
     }
 
-    dialog.settings-dialog.tdr-dialog,
-    dialog.settings-dialog.quick-tdr-dialog {
+    dialog.settings-dialog.tdr-dialog {
       width: min(1440px, calc(100vw - 24px));
+    }
+
+    dialog.settings-dialog.quick-tdr-dialog {
+      width: min(840px, calc(100vw - 24px));
+    }
+
+    dialog.quick-tdr-dialog:has(#quickTdrManualWrap:not(.hidden)) {
+      width: min(clamp(840px, var(--tdr-result-width), 1440px), calc(100vw - 24px));
     }
 
     .quick-tdr-form {
@@ -528,9 +535,38 @@
       font-weight: 800;
     }
 
+    .tdr-port-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--tdr-table-width) * .86)), 1fr));
+      gap: 12px;
+      justify-items: center;
+      align-items: start;
+    }
+
+    .tdr-port-block {
+      width: min(100%, var(--tdr-table-width));
+      min-width: 0;
+    }
+
+    .tdr-port-heading {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+      color: #24577f;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .tdr-port-heading time {
+      color: #526579;
+      font-weight: 400;
+    }
+
     .tdr-excel-table-wrap {
       container-type: inline-size;
-      border: 1px solid #000000;
+      border: 1px solid #536f88;
     }
 
     .tdr-excel-table {
@@ -554,7 +590,7 @@
     .tdr-excel-table td {
       height: 1.65em;
       padding: .12em;
-      border: 1px solid #000000;
+      border: 1px solid #b4c5d4;
       text-align: center;
       line-height: 1.15;
       white-space: normal;
@@ -568,8 +604,14 @@
     }
 
     .tdr-excel-table thead th {
-      background: #99ccff;
+      background: #cce6fb;
+      color: #123754;
+      border-color: #8db2cf;
       font-weight: 700;
+    }
+
+    .tdr-excel-table thead tr:first-child th {
+      background: #99ccff;
     }
 
     .tdr-excel-table tbody th {
@@ -588,11 +630,26 @@
       font-weight: 400;
     }
 
-    .tdr-excel-table .total-cell,
+    .tdr-excel-table .total-cell {
+      background: #f1f6fa;
+      font-weight: 700;
+    }
+
     .tdr-excel-table .ttl-row td,
     .tdr-excel-table .ttl-row th {
-      background: #f8fafc;
+      background: #e1f0fc;
+      color: #123754;
+      border-top: 1px solid #6b9abb;
       font-weight: 700;
+    }
+
+    .tdr-bound-summary .tdr-port-heading,
+    .tdr-bound-summary .ttl-row td:last-child {
+      color: #0b625b;
+    }
+
+    .tdr-bound-summary .ttl-row td:last-child {
+      background: #c9eee6;
     }
 
     .tdr-dialog-actions {
@@ -6331,6 +6388,15 @@
 
     function renderTdrBlueBlocks(wrap, blocks, choice, options = {}) {
       wrap.replaceChildren();
+      // All partner sheets share the same POD columns. Cap each size at 48px.
+      const tableWidth = 290 + 96 * (blocks[0]?.pods.length || 0);
+      wrap.style.setProperty("--tdr-table-width", `${tableWidth}px`);
+      if (options.sheetTabs) {
+        const sections = blocks[0]?.sections?.length || 1;
+        const columns = Math.min(sections, Math.max(1, Math.floor(1360 / (tableWidth * .86 + 12))));
+        const resultWidth = columns * tableWidth + (columns - 1) * 12 + 80;
+        $("quickTdrDialog").style.setProperty("--tdr-result-width", `${resultWidth}px`);
+      }
       const useSheetTabs = options.sheetTabs && blocks.length > 1;
       const cards = [];
       let activeIndex = 0;
@@ -6369,15 +6435,19 @@
         const sections = Array.isArray(block.sections) && block.sections.length
           ? block.sections
           : [{ choice, values: block.values, ttlValues: block.ttlValues, rowTotals: block.rowTotals }];
+        const grid = appendText(card, "div", "", "tdr-port-grid");
         sections.forEach((section, sectionIndex) => {
           const sectionChoice = section.choice || choice;
+          const panel = appendText(grid, "div", "", section.isSummary ? "tdr-port-block tdr-bound-summary" : "tdr-port-block");
           if (sections.length > 1) {
-            const sectionLabel = section.isSummary
-              ? "BOUND TOTAL"
-              : `POL ${sectionChoice.port}${sectionChoice.etd ? ` · ETD ${sectionChoice.etd}` : ""}`;
-            appendText(card, "div", `${sectionIndex + 1}. ${sectionLabel}`, "tdr-manual-card-note");
+            const label = section.isSummary ? "BOUND TOTAL" : `POL ${sectionChoice.port}`;
+            const heading = appendText(panel, "div", `${sectionIndex + 1}. ${label}`, "tdr-port-heading");
+            if (sectionChoice.etd) {
+              const etd = appendText(heading, "time", `ETD ${formatTdrScheduleEtd(sectionChoice.etd)}`);
+              etd.title = sectionChoice.etd;
+            }
           }
-          const tableWrap = appendText(card, "div", "", "tdr-excel-table-wrap");
+          const tableWrap = appendText(panel, "div", "", "tdr-excel-table-wrap");
           const table = document.createElement("table");
           table.className = "tdr-excel-table";
           table.style.setProperty("--pod-count", block.pods.length);
